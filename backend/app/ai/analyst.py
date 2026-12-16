@@ -8,10 +8,95 @@ import json
 import time
 from typing import Optional
 
-from ..config import OPENAI_API_KEY, OPENAI_MODEL
+from ..config import AI_PROVIDER, GEMINI_API_KEY, GEMINI_MODEL, OPENAI_API_KEY, OPENAI_MODEL
 
 _ai_cache = {"ts": 0.0, "data": None}
 AI_TTL = 1800  # 30 min
+
+_SYSTEM_PROMPT = (
+    "You are an Indian equity intraday trading analyst writing a "
+    "concise daily briefing for a beginner day trader. Only use the "
+    "numbers provided — never invent prices or levels. Be direct, "
+    "practical, risk-aware. Reply ONLY with JSON: "
+    '{"bias":"BULLISH|BEARISH|NEUTRAL","regime":"...",'
+    '"summary":"3-4 sentences","key_points":["...4 bullets..."],'
+    '"trading_plan":"2-3 sentences actionable plan"}'
+)
+
+
+def _payload(indices: dict, breadth: dict, suggestions: list) -> dict:
+    return {
+        "indices": indices,
+        "breadth": breadth,
+        "top_setups": [
+            {
+                "symbol": s["symbol"], "setup": s["setup_label"],
+                "side": s["side"], "score": s["score"],
+                "entry": s["trade"]["entry"], "stop": s["trade"]["stop_loss"],
+                "t1": s["trade"]["target_1"], "rr": s["trade"]["risk_reward"],
+                "metrics": s["metrics"],
+            }
+            for s in suggestions[:8]
+        ],
+    }
+
+
+def _parse(txt: str) -> dict:
+    txt = txt.strip()
+    txt = txt.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    return json.loads(txt)
+
+
+def _call_gemini(payload: dict) -> Optional[dict]:
+    import requests
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    r = requests.post(
+        url, params={"key": GEMINI_API_KEY}, timeout=30,
+        json={
+            "system_instruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
+            "contents": [{"parts": [{"text": json.dumps(payload)}]}],
+            "generationConfig": {
+                "temperature": 0.4, "maxOutputTokens": 900,
+                "responseMimeType": "application/json",
+            },
+        },
+    )
+    r.raise_for_status()
+    txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    out = _parse(txt)
+    out["source"] = GEMINI_MODEL
+    return out
+
+
+def _call_openai(payload: dict) -> Optional[dict]:
+    from openai import OpenAI
+    client = OpenAI(api_key=OPENAI_API_KEY, timeout=30)
+    resp = client.chat.completions.create(
+        model=OPENAI_MODEL,
+        temperature=0.4,
+        max_tokens=900,
+        messages=[
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(payload)},
+        ],
+    )
+    out = _parse(resp.choices[0].message.content)
+    out["source"] = OPENAI_MODEL
+    return out
+
+
+def _providers():
+    if AI_PROVIDER == "gemini":
+        return [("gemini", _call_gemini)] if GEMINI_API_KEY else []
+    if AI_PROVIDER == "openai":
+        return [("openai", _call_openai)] if OPENAI_API_KEY else []
+    # auto: prefer whichever keys exist
+    p = []
+    if GEMINI_API_KEY:
+        p.append(("gemini", _call_gemini))
+    if OPENAI_API_KEY:
+        p.append(("openai", _call_openai))
+    return p
 
 
 def _fallback_analysis(indices: dict, breadth: dict, suggestions: list) -> dict:
@@ -59,48 +144,13 @@ def daily_analysis(indices: dict, breadth: dict, suggestions: list,
         return _ai_cache["data"]
 
     result: Optional[dict] = None
-    if OPENAI_API_KEY:
+    payload = _payload(indices, breadth, suggestions)
+    for name, call in _providers():
         try:
-            from openai import OpenAI
-            client = OpenAI(api_key=OPENAI_API_KEY, timeout=30)
-            payload = {
-                "indices": indices,
-                "breadth": breadth,
-                "top_setups": [
-                    {
-                        "symbol": s["symbol"], "setup": s["setup_label"],
-                        "side": s["side"], "score": s["score"],
-                        "entry": s["trade"]["entry"], "stop": s["trade"]["stop_loss"],
-                        "t1": s["trade"]["target_1"], "rr": s["trade"]["risk_reward"],
-                        "metrics": s["metrics"],
-                    }
-                    for s in suggestions[:8]
-                ],
-            }
-            resp = client.chat.completions.create(
-                model=OPENAI_MODEL,
-                temperature=0.4,
-                max_tokens=900,
-                messages=[
-                    {"role": "system", "content": (
-                        "You are an Indian equity intraday trading analyst writing a "
-                        "concise daily briefing for a beginner day trader. Only use the "
-                        "numbers provided — never invent prices or levels. Be direct, "
-                        "practical, risk-aware. Reply ONLY with JSON: "
-                        '{"bias":"BULLISH|BEARISH|NEUTRAL","regime":"...",'
-                        '"summary":"3-4 sentences","key_points":["...4 bullets..."],'
-                        '"trading_plan":"2-3 sentences actionable plan"}'
-                    )},
-                    {"role": "user", "content": json.dumps(payload)},
-                ],
-            )
-            txt = resp.choices[0].message.content.strip()
-            txt = txt.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-            result = json.loads(txt)
-            result["source"] = OPENAI_MODEL
+            result = call(payload)
+            break
         except Exception as e:
-            result = None
-            print(f"[analyst] OpenAI failed, using fallback: {e}")
+            print(f"[analyst] {name} failed, trying next: {e}")
 
     if result is None:
         result = _fallback_analysis(indices, breadth, suggestions)
