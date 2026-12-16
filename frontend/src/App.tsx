@@ -41,9 +41,9 @@ export default function App() {
     <div className="mx-auto max-w-[1400px] px-4 py-5">
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">NSE AI Day Trader</h1>
+          <h1 className="text-xl font-bold">Dalal Street AI</h1>
           <p className="text-xs text-zinc-500">
-            Liquid large-cap scan · entries/stops from ATR + structure · data ~15min delayed
+            NSE intraday setups · entries/stops from ATR + structure · data ~15min delayed
             {data && <> · updated {data.asof}</>}
           </p>
         </div>

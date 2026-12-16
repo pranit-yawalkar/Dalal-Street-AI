@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: ai-day-trader-api
+    name: dalal-street-ai-api
     runtime: python
     rootDir: backend
     plan: free
