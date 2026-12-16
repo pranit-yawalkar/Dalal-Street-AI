@@ -22,3 +22,5 @@ services:
         value: gpt-4o-mini
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: ALLOWED_ORIGIN_REGEX
+        value: https://dalal-street-ai.*\.vercel\.app
